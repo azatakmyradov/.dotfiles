@@ -62,6 +62,108 @@ rex.action{
   end,
 }
 
+-- Lists each project directory one level below the roots, as the
+-- rex-sessionizer script does. Roots come from REX_PROJECT_ROOTS (colon
+-- separated); a root ending in /* stands for each directory inside it.
+local project_roots = { "~/personal", "~/work", "~/rebelscan", "~/notes", "~/sagex3", "~/x3/*" }
+local find_projects = [==[
+for root do
+  case $root in '~') root=$HOME ;; '~/'*) root=$HOME/${root#\~/} ;; esac
+  case $root in
+    */\*) for m in "${root%/\*}"/*; do [ -d "$m" ] && (cd "$m" && pwd -P); done ;;
+    *) [ -d "$root" ] && (cd "$root" && pwd -P) ;;
+  esac
+done | sort -u | while IFS= read -r r; do
+  find "$r" -mindepth 1 -maxdepth 1 -type d ! -name .git
+done | sort -u
+]==]
+
+local function list_projects()
+  local roots = project_roots
+  local env_roots = os.getenv("REX_PROJECT_ROOTS")
+  if env_roots ~= nil and env_roots ~= "" then
+    roots = {}
+    for root in env_roots:gmatch("[^:]+") do roots[#roots + 1] = root end
+  end
+  local r, err = rex.exec({ "sh", "-c", find_projects, "sh", unpack(roots) })
+  if r == nil then error(err, 0) end
+  if not r.ok then error("finding projects: " .. r.stderr, 0) end
+  local projects = {}
+  for path in r.stdout:gmatch("[^\n]+") do projects[#projects + 1] = path end
+  return projects
+end
+
+-- The same native picker in the command palette, instead of fzf in a layer.
+-- Commands run on this Mac, so it lists and opens Mac projects.
+rex.action{
+  name  = "sessionizer_pick",
+  title = "Open Project…",
+  keywords = "project session sessionizer",
+  run   = function(ctx, args)
+    local projects = list_projects()
+    if #projects == 0 then error("no project directories found", 0) end
+
+    -- Sessions are matched by label, so a label must identify one project:
+    -- the folder name, or parent/name when two projects share a folder name.
+    local name_count = {}
+    for _, path in ipairs(projects) do
+      local name = path:match("[^/]+$")
+      name_count[name] = (name_count[name] or 0) + 1
+    end
+    local function label_for(path)
+      local parent, name = path:match("([^/]+)/([^/]+)$")
+      if name_count[name] > 1 then return parent .. "/" .. name end
+      return name
+    end
+
+    local list, err = rex.call("session.list", {})
+    if err ~= nil then error(err, 0) end
+    local session_ids = {}
+    for _, s in ipairs(list.sessions or {}) do
+      if s.label ~= "" and session_ids[s.label] == nil then session_ids[s.label] = s.session_id end
+    end
+
+    local home = os.getenv("HOME") or ""
+    local items = {}
+    for _, path in ipairs(projects) do
+      local parent = path:match("^(.*)/[^/]+$")
+      if parent:sub(1, #home + 1) == home .. "/" then parent = "~" .. parent:sub(#home + 1) end
+      items[#items + 1] = {
+        id       = path,
+        title    = path:match("[^/]+$"),
+        subtitle = parent,
+        icon     = "folder",
+        detail   = session_ids[label_for(path)] and "open" or nil,
+      }
+    end
+
+    local project, why, detail = rex.ui.pick{
+      title       = "Open project",
+      placeholder = "Filter projects",
+      confirm     = "Open",
+      items       = items,
+    }
+    if project == nil then
+      if why ~= "cancelled" then error("sessionizer: " .. why .. " " .. (detail or ""), 0) end
+      return
+    end
+
+    local label = label_for(project)
+    local session_id = session_ids[label]
+    if session_id == nil then
+      local created, err = rex.call("session.create", {
+        label = label,
+        initial_windows = {
+          { layout = rex.layout.block{ flavor = shell, options = { cwd = project } } },
+        },
+      })
+      if err ~= nil then error(err, 0) end
+      session_id = created.session_id
+    end
+    rex.client.queue("session.select", { session_id = session_id })
+  end,
+}
+
 rex.action{
   name  = "todo",
   title = "Open Project TODO",
@@ -82,7 +184,8 @@ rex.action{
   end,
 }
 
-rex.bind("ctrl+f", "sessionizer")
+rex.bind("ctrl+f", "sessionizer_pick")
+rex.bind("ctrl+shift+f", "sessionizer")
 
 -- tmux-style bindings behind Ctrl+B, matching the Herdr config.
 local function bind(key, action, args)
@@ -127,3 +230,10 @@ for key, direction in pairs{ h = "left", j = "down", k = "up", l = "right" } do
 end
 rex.bind("resize/=", "pane.balance")
 rex.bind("resize/enter", "client.mode.exit")
+
+-- Ghostty keybinds (stow/ghostty/.config/ghostty/config).
+for _, direction in ipairs{ "left", "down", "up", "right" } do
+  rex.bind("cmd+ctrl+shift+alt+" .. direction, "pane.resize", { direction = direction })
+end
+rex.bind("cmd+shift+h", "client.tab.previous")
+rex.bind("cmd+shift+l", "client.tab.next")
