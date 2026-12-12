@@ -26,9 +26,20 @@ else
     command -v rex >/dev/null 2>&1 || fail 'missing dependency: rex'
 fi
 
-# The launching action passes its client so the switch happens in that app window.
+# The launching action passes its client so the switch happens in that app
+# window. In a remote pane that ID is from the app's own server, and this host's
+# server knows the app by another ID, so fall back to the app showing this pane's
+# session.
 client_args=()
-[[ -n "${REX_CLIENT:-}" ]] && client_args=(-C "$REX_CLIENT")
+clients=$("$rex_bin" client ls --json 2>/dev/null) || clients='{}'
+client=$(printf '%s\n' "$clients" | jq -r \
+    --arg client "${REX_CLIENT:-}" --arg session "${REX_SESSION:-}" '
+    [.clients[]?] as $all
+    | ($all | map(select(.client_id == $client)) | first)
+      // ($all | map(select(.info.kind == "app" and any(.session_ids[]?; . == $session)))
+            | sort_by(.connected_at) | last)
+    | .client_id // empty') || client=
+[[ -n "$client" ]] && client_args=(-C "$client")
 
 resolve() {
     (cd -- "$1" 2>/dev/null && pwd -P)

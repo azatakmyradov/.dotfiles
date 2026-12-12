@@ -29,6 +29,7 @@ cat >"$FAKE_BIN/rex" <<'EOF'
 printf '%s\n' "$*" >>"$REX_CALLS"
 case "$1" in
     ls) printf '%s\n' "$REX_SESSIONS" ;;
+    client) printf '%s\n' "$REX_CLIENTS" ;;
     new) printf '%s\n' '{"session_id":"session:new"}' ;;
 esac
 EOF
@@ -44,8 +45,12 @@ EOF
 
 chmod +x "$FAKE_BIN/rex" "$FAKE_BIN/fzf"
 
+LOCAL_CLIENTS='{"clients":[{"client_id":"client:test","info":{"kind":"app"},"session_ids":["session:here"]}]}'
+
 run_sessionizer() {
     : >"$REX_CALLS"
+    REX_CLIENTS=${REX_CLIENTS:-$LOCAL_CLIENTS} \
+    REX_SESSION=session:here \
     HOME="$HOME_DIR" \
     PATH="$FAKE_BIN:$PATH" \
     REX_PROJECT_ROOTS='~/x3/*:~/direct' \
@@ -85,5 +90,16 @@ grep -Fq "● project-a — team-a" "$ROWS" || fail 'the open project was not ma
 grep -q '^new' "$REX_CALLS" && fail 'an open project created a new session'
 grep -Fxq -- '-C client:test do session.select session_id=session:a' "$REX_CALLS" \
     || fail 'the open session was not selected'
+
+# In a remote pane the app's client ID is unknown here, so the app showing
+# this pane's session is used instead.
+REX_CLIENTS='{"clients":[
+    {"client_id":"client:old","info":{"kind":"app"},"session_ids":["session:here"],"connected_at":"2026-01-01T00:00:00Z"},
+    {"client_id":"client:cli","info":{"kind":"cli"},"session_ids":["session:here"],"connected_at":"2026-01-03T00:00:00Z"},
+    {"client_id":"client:other","info":{"kind":"app"},"session_ids":["session:elsewhere"],"connected_at":"2026-01-04T00:00:00Z"},
+    {"client_id":"client:remote","info":{"kind":"app"},"session_ids":["session:here"],"connected_at":"2026-01-02T00:00:00Z"}]}' \
+    run_sessionizer '{"sessions":[{"session_id":"session:a","label":"project-a"}]}' /team-a/project-a
+grep -Fxq -- '-C client:remote do session.select session_id=session:a' "$REX_CALLS" \
+    || fail 'the remote app client was not used'
 
 printf 'rex sessionizer tests: ok\n'
