@@ -1,6 +1,10 @@
 # Environment shared by every shell. Safe to source repeatedly: each run
 # produces the same PATH order no matter what the parent shell exported.
 
+# Locale: some terminals export only LC_CTYPE; ble.sh and others expect LANG.
+: "${LANG:=en_US.UTF-8}"
+export LANG
+
 # Move a directory to the front of PATH, skipping ones that do not exist.
 __path_prepend() {
     [ -d "$1" ] || return 0

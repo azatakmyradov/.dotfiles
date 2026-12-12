@@ -1,13 +1,15 @@
 [[ $- == *i* ]] || return
 
+. "$HOME/.config/shell/env.sh"
+
 # [ble.sh] Fish-like autosuggestions and syntax highlighting; settings live in
 # ~/.config/blesh/init.sh. It attaches at the first prompt rather than at the end of this
 # file, because Ghostty's shell integration sources .bashrc and installs its hooks after.
-if [[ -f ~/.local/share/blesh/ble.sh ]]; then
+# Not in T3 setup terminals: with a multi-line command in the buffer, ble.sh's Enter inserts a
+# newline instead of running it, so T3's setup wrapper never runs.
+if [[ -f ~/.local/share/blesh/ble.sh && -z ${T3CODE_WORKTREE_PATH-} ]]; then
     . ~/.local/share/blesh/ble.sh --attach=prompt
 fi
-
-. "$HOME/.config/shell/env.sh"
 
 # [History]
 HISTSIZE=100000
