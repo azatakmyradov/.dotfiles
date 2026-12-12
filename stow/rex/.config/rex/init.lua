@@ -28,38 +28,40 @@ local function sessionizer_layer()
   return nil
 end
 
+-- Opens the fzf sessionizer in a floating pane, or closes the open one.
+local function toggle_sessionizer_layer(ctx)
+  local open = sessionizer_layer()
+  if open ~= nil then
+    local _, err = rex.session.close_layer{ layer_id = open }
+    if err ~= nil then error(err, 0) end
+    return
+  end
+
+  -- $HOME expands in the pane, which may be on a remote host.
+  local command = { "sh", "-c", 'exec "$HOME/.local/bin/rex-sessionizer"' }
+  -- Switch sessions in the app that opened the picker.
+  if ctx.client_id ~= nil then
+    table.insert(command, 1, "REX_CLIENT=" .. ctx.client_id)
+    table.insert(command, 1, "env")
+  end
+
+  local _, err = rex.session.new_layer{
+    bounds = { 0.1, 0.15, 0.8, 0.7 },
+    layout = rex.layout.block{
+      flavor  = shell,
+      label   = sessionizer_label,
+      options = { command = command },
+    },
+    focus = true,
+  }
+  if err ~= nil then error(err, 0) end
+end
+
 rex.action{
   name  = "sessionizer",
   title = "Open Project Sessionizer",
   keywords = "project session",
-  run   = function(ctx, args)
-    -- Pressing the key again closes the open picker instead of stacking another.
-    local open = sessionizer_layer()
-    if open ~= nil then
-      local _, err = rex.session.close_layer{ layer_id = open }
-      if err ~= nil then error(err, 0) end
-      return
-    end
-
-    -- $HOME expands in the pane, which may be on a remote host.
-    local command = { "sh", "-c", 'exec "$HOME/.local/bin/rex-sessionizer"' }
-    -- Switch sessions in the app that opened the picker.
-    if ctx.client_id ~= nil then
-      table.insert(command, 1, "REX_CLIENT=" .. ctx.client_id)
-      table.insert(command, 1, "env")
-    end
-
-    local _, err = rex.session.new_layer{
-      bounds = { 0.1, 0.15, 0.8, 0.7 },
-      layout = rex.layout.block{
-        flavor  = shell,
-        label   = sessionizer_label,
-        options = { command = command },
-      },
-      focus = true,
-    }
-    if err ~= nil then error(err, 0) end
-  end,
+  run   = function(ctx, args) toggle_sessionizer_layer(ctx) end,
 }
 
 -- Lists each project directory one level below the roots, as the
@@ -94,12 +96,16 @@ local function list_projects()
 end
 
 -- The same native picker in the command palette, instead of fzf in a layer.
--- Commands run on this Mac, so it lists and opens Mac projects.
+-- rex.exec runs on the app's own machine, but rex.call goes to the session's
+-- server. For a session on another server (ctx.server), the Mac's projects
+-- don't exist there, so open the fzf picker on that host instead.
 rex.action{
   name  = "sessionizer_pick",
   title = "Open Project…",
   keywords = "project session sessionizer",
   run   = function(ctx, args)
+    if ctx.server ~= nil then return toggle_sessionizer_layer(ctx) end
+
     local projects = list_projects()
     if #projects == 0 then error("no project directories found", 0) end
 
