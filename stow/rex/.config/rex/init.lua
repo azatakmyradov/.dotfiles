@@ -67,46 +67,96 @@ rex.action{
 -- Lists each project directory one level below the roots, as the
 -- rex-sessionizer script does. Roots come from REX_PROJECT_ROOTS (colon
 -- separated); a root ending in /* stands for each directory inside it.
+-- Directories are listed through the focused terminal, so a session on another
+-- host lists that host's projects.
 local project_roots = { "~/personal", "~/work", "~/rebelscan", "~/notes", "~/sagex3", "~/x3/*" }
-local find_projects = [==[
-for root do
-  case $root in '~') root=$HOME ;; '~/'*) root=$HOME/${root#\~/} ;; esac
-  case $root in
-    */\*) for m in "${root%/\*}"/*; do [ -d "$m" ] && (cd "$m" && pwd -P); done ;;
-    *) [ -d "$root" ] && (cd "$root" && pwd -P) ;;
-  esac
-done | sort -u | while IFS= read -r r; do
-  find "$r" -mindepth 1 -maxdepth 1 -type d ! -name .git
-done | sort -u
-]==]
 
-local function list_projects()
+-- The subdirectories of path on the terminal's machine, as absolute paths,
+-- skipping links and .git like the script's fd. Nil when path isn't readable.
+local function list_dirs(block_id, path)
+  local r = rex.block.call(terminal, "list_dir", { block_id = block_id, path = path })
+  if r == nil or r.status ~= "ok" then return nil, r and r.home end
+  local dirs = {}
+  for _, e in ipairs(r.entries or {}) do
+    if not e.symlink and e.name ~= ".git" then dirs[#dirs + 1] = r.path .. "/" .. e.name end
+  end
+  return dirs, r.home
+end
+
+local function list_projects(block_id)
   local roots = project_roots
   local env_roots = os.getenv("REX_PROJECT_ROOTS")
   if env_roots ~= nil and env_roots ~= "" then
     roots = {}
     for root in env_roots:gmatch("[^:]+") do roots[#roots + 1] = root end
   end
-  local r, err = rex.exec({ "sh", "-c", find_projects, "sh", unpack(roots) })
-  if r == nil then error(err, 0) end
-  if not r.ok then error("finding projects: " .. r.stderr, 0) end
-  local projects = {}
-  for path in r.stdout:gmatch("[^\n]+") do projects[#projects + 1] = path end
-  return projects
+
+  local home = ""
+  local seen, projects = {}, {}
+  local function add_children(dir)
+    local dirs, h = list_dirs(block_id, dir)
+    if h ~= nil and h ~= "" then home = h end
+    for _, project in ipairs(dirs or {}) do
+      if not seen[project] then
+        seen[project] = true
+        projects[#projects + 1] = project
+      end
+    end
+  end
+  for _, root in ipairs(roots) do
+    local parent = root:match("^(.*)/%*$")
+    if parent ~= nil then
+      for _, dir in ipairs((list_dirs(block_id, parent)) or {}) do add_children(dir) end
+    else
+      add_children(root)
+    end
+  end
+  table.sort(projects)
+  return projects, home
+end
+
+-- Shows a session in the app that ran the action. A queued session.select
+-- looks the ID up on this machine's server, so for a session on another host,
+-- ask that host's server to have the app's client there select it, as the
+-- rex-sessionizer script does.
+local function select_session(ctx, session_id)
+  if ctx.server == nil then
+    rex.client.queue("session.select", { session_id = session_id })
+    return
+  end
+  local list, err = rex.call("client.list", {})
+  if err ~= nil then error(err, 0) end
+  local client, newest = nil, ""
+  for _, c in ipairs(list.clients or {}) do
+    if c.info ~= nil and c.info.kind == "app" then
+      for _, id in ipairs(c.session_ids or {}) do
+        if id == ctx.session_id and (c.connected_at or "") >= newest then
+          client, newest = c.client_id, c.connected_at or ""
+        end
+      end
+    end
+  end
+  if client == nil then error("sessionizer: no app on the session's host shows this session", 0) end
+  local _, perr = rex.call("client.perform", {
+    client_id = client,
+    action    = "session.select",
+    args      = { session_id = session_id },
+    origin    = ctx.origin,
+  })
+  if perr ~= nil then error("sessionizer: could not switch to the session: " .. perr, 0) end
 end
 
 -- The same native picker in the command palette, instead of fzf in a layer.
--- rex.exec runs on the app's own machine, but rex.call goes to the session's
--- server. For a session on another server (ctx.server), the Mac's projects
--- don't exist there, so open the fzf picker on that host instead.
+-- Projects come from the focused terminal's host, and rex.call goes to the
+-- session's server, so a new session opens on that host in that path.
 rex.action{
   name  = "sessionizer_pick",
   title = "Open Project…",
   keywords = "project session sessionizer",
   run   = function(ctx, args)
-    if ctx.server ~= nil then return toggle_sessionizer_layer(ctx) end
-
-    local projects = list_projects()
+    -- Without a focused terminal there is no host to list projects on.
+    if ctx.block_id == nil then return toggle_sessionizer_layer(ctx) end
+    local projects, home = list_projects(ctx.block_id)
     if #projects == 0 then error("no project directories found", 0) end
 
     -- Sessions are matched by label, so a label must identify one project:
@@ -129,11 +179,10 @@ rex.action{
       if s.label ~= "" and session_ids[s.label] == nil then session_ids[s.label] = s.session_id end
     end
 
-    local home = os.getenv("HOME") or ""
     local items = {}
     for _, path in ipairs(projects) do
       local parent = path:match("^(.*)/[^/]+$")
-      if parent:sub(1, #home + 1) == home .. "/" then parent = "~" .. parent:sub(#home + 1) end
+      if home ~= "" and parent:sub(1, #home + 1) == home .. "/" then parent = "~" .. parent:sub(#home + 1) end
       items[#items + 1] = {
         id       = path,
         title    = path:match("[^/]+$"),
@@ -166,7 +215,7 @@ rex.action{
       if err ~= nil then error(err, 0) end
       session_id = created.session_id
     end
-    rex.client.queue("session.select", { session_id = session_id })
+    select_session(ctx, session_id)
   end,
 }
 
